@@ -33,6 +33,18 @@ All three are enforced by the program, not the app.
 The liquidity pool takes the other side of every trade, and each new position is checked against the pool's exact
 worst case at full time. If the pool couldn't pay it, the trade is refused.
 
+## Watching the match
+
+The Live screen is built to feel like watching the game: a broadcast-style scoreboard with both crests and the live
+score, a chart you can drag to read any minute, and the match's moments drawn over it. A VAR check brings up the
+referee's screen and freezes the price, the decision lands as a stamp, and a goal sweeps in from the scorer's side in
+their colours. Your entry is drawn on the chart, and every position shows its live profit or loss.
+
+Every trade, from everyone, is read back from the program's own events into a public match log, with every pause and
+why. Markets open by themselves for every covered match in the next ten days (`scripts/open-markets.mjs`), and the
+keeper finds them on chain, names them from TxLINE's fixture list and paces itself: every few seconds in play, every
+20 seconds while someone's watching, every 10 minutes otherwise.
+
 ## What's here
 
 | Path | What it is |
@@ -40,10 +52,10 @@ worst case at full time. If the pool couldn't pay it, the trade is refused.
 | `programs/live-line` | The Anchor program (devnet `3YApBY2HdUBvVXKe5BaQXLESo1WM4BWmJdmiQb1mS5YC`) |
 | `tests/live.mjs` | 66 tests in LiteSVM, played out on the real numbers of Arsenal v Man City (29 Nov 2026) |
 | `client/live.mjs` | Instruction builders and account readers (@solana/kit), browser-safe |
-| `keeper/keeper.mjs` | Reads TxLINE, posts prices, pauses on goals and VAR, settles, and serves the app's prices, faucet, RPC door and match log |
+| `keeper/keeper.mjs` | Finds open markets on chain, reads TxLINE (prices, score, goals and VAR), posts prices, pauses, settles, and serves the app's prices, faucet, RPC door and match log |
 | `app/` | A standalone match page used during development |
-| `ilowa-app/` | The Live screen and its client as they sit inside the Ilowa app (they import Ilowa's theme and components, so they don't build on their own) |
-| `scripts/` | Devnet deploy and setup, and a check that the browser client builds byte-identical instructions |
+| `ilowa-app/` | The Live screen, its moving parts (scoreboard, chart, VAR and goal moments), the Markets entry card and its client, as they sit inside the Ilowa app. They import Ilowa's theme and components, so they don't build on their own. Club crests are the clubs' trademarks and aren't included; without them the badges fall back to each club's colours and code |
+| `scripts/` | Devnet deploy and setup, opening markets for upcoming matches, and a check that the browser client builds byte-identical instructions |
 | `SPEC.md` | The design |
 
 ## Run the tests

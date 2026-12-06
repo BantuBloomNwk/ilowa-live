@@ -11,15 +11,17 @@ import {
   setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, signTransactionMessageWithSigners,
   getBase64EncodedWireTransaction, getSignatureFromTransaction, generateKeyPairSigner,
 } from '@solana/kit';
-import { HOME, DRAW, AWAY, P, marketPda, postMarkIx, settleIx, readMarket } from '../client/live.mjs';
+import { HOME, DRAW, AWAY, P, LIVE_PROGRAM, marketPda, postMarkIx, settleIx, readMarket } from '../client/live.mjs';
 
 const TXLINE = process.env.TXLINE_BASE || 'https://txline-dev.txodds.com';
 const EVERY_MS = Number(process.env.EVERY_MS || 4000);
 const DRY = process.argv.includes('--dry-run'), ONCE = process.argv.includes('--once');
-const FIXTURES = (process.env.FIXTURES || '').split(',').map((x) => Number(x.trim())).filter(Boolean);
+// FIXTURES pins a list (dry runs); otherwise the keeper finds every open market on chain
+const PINNED = (process.env.FIXTURES || '').split(',').map((x) => Number(x.trim())).filter(Boolean);
+let FIXTURES = [...PINNED];
 const token = (fs.readFileSync(process.env.TXLINE_TOKEN_FILE, 'utf8').match(/txoracle_api_[0-9a-f]+/) || [])[0];
 if (!token) throw new Error('no TxLINE token found in TXLINE_TOKEN_FILE');
-if (!FIXTURES.length) throw new Error('set FIXTURES to one or more TxLINE fixture ids');
+if (DRY && !FIXTURES.length) throw new Error('a dry run needs FIXTURES');
 const mask = (s) => String(s).replace(/api-key=[^&"\s)]*/g, 'api-key=***').replace(/txoracle_api_[0-9a-f]+/g, '<token>');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a.map(mask));
 
@@ -65,7 +67,21 @@ async function matchState(fixtureId) {
   const goals = (side) => Number(fin?.Score?.[side]?.Total?.Goals) || 0;
   const clock = ev.reduce((m, e) => Math.max(m, Number(e.Clock?.Seconds) || 0), 0);
   const homeIsP1 = ev.find((e) => e.Participant1IsHome !== undefined)?.Participant1IsHome ?? true;
-  return { reason, clock, homeIsP1, final: fin ? { p1: goals('Participant1'), p2: goals('Participant2') } : null };
+  // the live score: the most recent event that carries a running total
+  const scored = ev.filter((e) => e.Score?.Participant1?.Total || e.Score?.Participant2?.Total).sort((a, b) => b.Ts - a.Ts)[0];
+  const tot = (side) => Number(scored?.Score?.[side]?.Total?.Goals) || 0;
+  const score = scored ? (homeIsP1 ? { home: tot('Participant1'), away: tot('Participant2') } : { home: tot('Participant2'), away: tot('Participant1') }) : { home: 0, away: 0 };
+  // the latest moment the app should show: a goal, a VAR check, its outcome, or a withdrawn event
+  const moment = ev.filter((e) => ['goal', 'var', 'var_end', 'action_discarded'].includes(e.Action)).sort((a, b) => b.Ts - a.Ts)[0];
+  const side = (p) => (p == null ? null : (p === 1) === homeIsP1 ? 'home' : 'away');
+  const event = moment ? {
+    kind: moment.Action, at: Number(moment.Ts), minute: Math.floor((Number(moment.Clock?.Seconds) || 0) / 60),
+    team: moment.Action === 'goal' ? side(moment.Participant) : null,
+    varType: moment.Action === 'var' ? (moment.Data?.Type || null) : null,
+    outcome: moment.Action === 'var_end' ? (moment.Data?.Outcome || null) : null,
+  } : null;
+  const started = ev.some((e) => e.Action === 'kickoff');
+  return { reason, clock, homeIsP1, score, event, started, final: fin ? { p1: goals('Participant1'), p2: goals('Participant2') } : null };
 }
 
 async function send(ixs, label) {
@@ -99,7 +115,7 @@ const STATE_FILE = process.env.STATE_FILE;
 const live = {};
 function remember(fixtureId, entry) {
   const f = (live[fixtureId] ||= { fixtureId, history: [] });
-  Object.assign(f, entry, { updated: Date.now() });
+  Object.assign(f, meta.get(fixtureId) || {}, entry, { updated: Date.now() });
   if (entry.prices) { f.history.push({ t: Date.now(), clock: entry.clock, home: entry.prices[HOME].price, draw: entry.prices[DRAW].price, away: entry.prices[AWAY].price, reason: entry.reason }); if (f.history.length > 1500) f.history.shift(); }
   if (!STATE_FILE) return;
   fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(Object.values(live)));
@@ -134,7 +150,7 @@ async function tend(fixtureId) {
   const ixs = await Promise.all(outcomes.map((o) => postMarkIx({ keeper, fixtureId, outcome: o, price: P(pr[o].price), low: P(pr[o].low), high: P(pr[o].high),
     clockSecs: s.clock, seq, suspended: s.reason !== 0, reason: s.reason })));
   notePause(fixtureId, s.reason, s.clock);
-  remember(fixtureId, { prices: { [HOME]: pr[HOME], [DRAW]: pr[DRAW], [AWAY]: pr[AWAY] }, clock: s.clock, reason: s.reason });
+  remember(fixtureId, { prices: { [HOME]: pr[HOME], [DRAW]: pr[DRAW], [AWAY]: pr[AWAY] }, clock: s.clock, reason: s.reason, score: s.score, event: s.event, started: s.started });
   const why = ['', ' SUSPENDED (goal)', ' SUSPENDED (incident)', ' SUSPENDED (VAR)', ' SUSPENDED (withdrawn event)'][s.reason];
   await send(ixs, `fixture ${fixtureId} ${Math.floor(s.clock / 60)}' home ${(pr[HOME].price * 100).toFixed(1)}% draw ${(pr[DRAW].price * 100).toFixed(1)}% away ${(pr[AWAY].price * 100).toFixed(1)}%${why}`);
 }
@@ -204,7 +220,7 @@ if (process.env.PORT) {
     const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
     try {
       if (req.method === 'OPTIONS') return reply(204, {});
-      if (req.url === '/live.json') return reply(200, Object.values(live));
+      if (req.url === '/live.json') { lastView = Date.now(); return reply(200, Object.values(live).filter((f) => FIXTURES.includes(f.fixtureId) || f.final)); }
       if (req.url === '/stats.json') return reply(200, publicStats());
       if (req.url === '/rpc' && req.method === 'POST') {
         const call = JSON.parse(await body(req));
@@ -232,9 +248,55 @@ if (process.env.PORT) {
   }).listen(Number(process.env.PORT), () => log(`serving /live.json, /faucet and /rpc on :${process.env.PORT}`));
 }
 
+// ---- which matches to tend: every market on chain that hasn't settled, with names and kickoff from TxLINE
+const meta = new Map();   // fixtureId -> { home, away, kickoff, competition }
+let metaAt = 0;
+async function refreshMeta() {
+  if (Date.now() - metaAt < 3600e3 && meta.size) return;
+  const rows = await tx(`/api/fixtures/snapshot?startEpochDay=${Math.floor(Date.now() / 86400000) - 1}`);
+  for (const f of rows) {
+    if (!FIXTURES.includes(f.FixtureId)) continue;   // keep only the matches being tended
+    const [home, away] = f.Participant1IsHome ? [f.Participant1, f.Participant2] : [f.Participant2, f.Participant1];
+    meta.set(f.FixtureId, { home, away, kickoff: f.StartTime, competition: f.Competition });
+  }
+  metaAt = Date.now();
+}
+async function discover() {
+  if (DRY || PINNED.length) return;
+  const r = await rpc.getProgramAccounts(LIVE_PROGRAM, { encoding: 'base64', filters: [{ dataSize: 127n }] }).send();
+  const open = new Set();
+  for (const a of r) {
+    const m = readMarket(Buffer.from(a.account.data[0], 'base64'));
+    known.set(`${m.fixtureId}:${m.outcome}`, m);
+    if (m.state !== 'settled') open.add(Number(m.fixtureId));
+    else settled.add(Number(m.fixtureId));
+  }
+  for (const f of open) settled.delete(f);
+  FIXTURES = [...open];
+}
+// pacing: a match within 3 hours of kickoff (or in play) is tended every tick. Others are tended every 20s while
+// someone has the app open (so their prices stay fresh enough to trade), and every 10 minutes otherwise.
+let lastView = 0;
+const lastTend = new Map();
+function due(fixtureId) {
+  const k = meta.get(fixtureId)?.kickoff;
+  const hot = !k || Math.abs(Date.now() - k) < 3 * 3600e3 || Date.now() > k;
+  const every = hot ? 0 : (Date.now() - lastView < 120e3 ? 18e3 : 600e3);
+  if (Date.now() - (lastTend.get(fixtureId) || 0) < every) return false;
+  lastTend.set(fixtureId, Date.now());
+  return true;
+}
+
 log(`Live Line keeper${DRY ? ' (dry run)' : ''}: fixtures ${FIXTURES.join(', ')}, every ${EVERY_MS / 1000}s`);
+let discoveredAt = 0;
 for (;;) {
-  for (const f of FIXTURES) await tend(f).catch((e) => log(`fixture ${f}: ${e.message}`));
+  if (Date.now() - discoveredAt > 300e3) {
+    await discover().catch((e) => log(`discover: ${e.message}`));
+    await refreshMeta().catch((e) => log(`fixtures: ${e.message}`));
+    discoveredAt = Date.now();
+    log(`tending ${FIXTURES.length} matches`);
+  }
+  for (const f of FIXTURES) if (ONCE || DRY || due(f)) await tend(f).catch((e) => log(`fixture ${f}: ${e.message}`));
   if (ONCE) break;
   await new Promise((r) => setTimeout(r, EVERY_MS));
 }

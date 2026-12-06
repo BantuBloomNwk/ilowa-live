@@ -3,28 +3,36 @@
 // settles at 1 or 0 at the final whistle. Trading pauses on its own while a goal or VAR decision is being
 // confirmed, so nobody can be liquidated by a goal that doesn't stand. See /live-line for the program.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Pressable, ActivityIndicator, TextInput } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import Svg, { Polyline, Line, Rect } from 'react-native-svg';
-import { ArrowLeft, PauseCircle, Wallet, Zap } from 'lucide-react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { ArrowLeft } from 'lucide-react-native';
 import { ILOWA_COLORS } from '../theme/colors';
-import { SP, RAD, TYPE, GLASS, STATE } from '../theme/tokens';
+import { SP, RAD, TYPE } from '../theme/tokens';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { RegionalBackdrop } from '../components/RegionalBackdrop';
 import { safeBack } from '../lib/nav';
 import { useMarketGate } from '../hooks/useMarketGate';
+import { useRegion } from '../hooks/useRegion';
 import { GeoBlockCard } from '../components/markets/GeoBlockCard';
 import {
-  LONG, SHORT, TEAMS, PAUSE_REASON, account, cashOut, faucet, liveMatches, liveStats, open,
+  LONG, PAUSE_REASON, account, cashOut, faucet, kickoffLabel, liveMatches, liveStats, open, teamsOf,
   type Account, type LiveMatch, type Stats,
 } from '../lib/liveline/client';
+import { clubOf, inkOn } from '../lib/liveline/clubs';
+import {
+  ClubBadge, Confirmed, ElderWatching, Metal, Moments, Press, Scoreboard, ScrubChart, Segmented, Tick, UP, DOWN, WISDOM,
+  useReducedMotion, type Moment,
+} from '../components/live/LiveParts';
 
-const GOLD = ILOWA_COLORS.gold, UP = ILOWA_COLORS.truth, DOWN = ILOWA_COLORS.doubt, HOLD = STATE.pending.text;
+const INK = '#F1EEF7', MUTED = 'rgba(241,238,247,0.55)';
 const pct = (p: number) => `${(p * 100).toFixed(1)}%`;
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const usdMicro = (n: bigint) => `$${(Number(n) / 1e6).toFixed(2)}`;
-const STAKES = [10, 20, 50];
+const STAKES = [10, 20, 50, 100];
+
+type LiveExtra = LiveMatch & { score?: { home: number; away: number }; event?: Moment; started?: boolean };
 
 export default function LiveScreen() {
   return <ErrorBoundary><Inner /></ErrorBoundary>;
@@ -36,7 +44,11 @@ function Inner() {
   // the same jurisdiction gate as Markets (owner and bypass wallets pass): Live is leveraged trading, so it
   // is never open where prediction markets aren't
   const gate = useMarketGate();
-  const [matches, setMatches] = useState<LiveMatch[] | null>(null);
+  const { elderColors, activeElder } = useRegion();
+  const accent = elderColors?.primary || ILOWA_COLORS.gold;
+  const reduced = useReducedMotion();
+
+  const [matches, setMatches] = useState<LiveExtra[] | null>(null);
   const [feedError, setFeedError] = useState('');
   const [fixtureId, setFixtureId] = useState<number | null>(null);
   const [outcome, setOutcome] = useState(0);
@@ -47,21 +59,20 @@ function Inner() {
   const [busy, setBusy] = useState<'' | 'open' | 'out' | 'faucet'>('');
   const [msg, setMsg] = useState('');
   const [stats, setStats] = useState<Stats | null>(null);
+  const [confirmed, setConfirmed] = useState<{ text: string; tint: string } | null>(null);
 
-  // the public match log every 10s
-  useEffect(() => { let alive = true; const tick = async () => { const s = await liveStats(); if (alive && s) setStats(s); }; tick(); const t = setInterval(tick, 10000); return () => { alive = false; clearInterval(t); }; }, []);
-
-  // live prices every 3s
+  // live prices every 3s, the public match log every 10s
   useEffect(() => {
     let alive = true;
     const tick = async () => {
-      try { const m = await liveMatches(); if (alive) { setMatches(m); setFeedError(''); } }
+      try { const m = await liveMatches(); if (alive) { setMatches(m as LiveExtra[]); setFeedError(''); } }
       catch (e: any) { if (alive) setFeedError(e.message); }
     };
     tick();
     const t = setInterval(tick, 3000);
     return () => { alive = false; clearInterval(t); };
   }, []);
+  useEffect(() => { let alive = true; const tick = async () => { const s = await liveStats(); if (alive && s) setStats(s); }; tick(); const t = setInterval(tick, 10000); return () => { alive = false; clearInterval(t); }; }, []);
 
   const match = useMemo(() => matches?.find((m) => m.fixtureId === fixtureId) ?? matches?.[0] ?? null, [matches, fixtureId]);
 
@@ -75,67 +86,78 @@ function Inner() {
 
   const act = async (kind: 'open' | 'out' | 'faucet', fn: () => Promise<unknown>) => {
     if (busy) return;
-    setBusy(kind); setMsg('');
+    setBusy(kind); setMsg(''); setConfirmed(null);
     try { await fn(); } catch (e: any) { setMsg(e.message); }
     setBusy('');
     await refresh();
   };
 
-  if (gate.loading) {
-    return <Shell insets={insets} onBack={() => safeBack(router)}><View style={s.center}><ActivityIndicator color={GOLD} /></View></Shell>;
-  }
-  if (gate.blocked) {
-    return <Shell insets={insets} onBack={() => safeBack(router)}><GeoBlockCard country={gate.country} accent={GOLD} /></Shell>;
-  }
-  if (!matches) {
-    return (
-      <Shell insets={insets} onBack={() => safeBack(router)}>
-        <View style={s.center}>{feedError ? <Text style={s.muted}>{feedError}</Text> : <ActivityIndicator color={GOLD} />}</View>
-      </Shell>
-    );
-  }
-  if (!match) {
-    return <Shell insets={insets} onBack={() => safeBack(router)}><Text style={[s.muted, { textAlign: 'center', marginTop: SP[8] }]}>No live matches right now.</Text></Shell>;
-  }
+  const shell = (children: React.ReactNode) => <Shell insets={insets} onBack={() => safeBack(router)}>{children}</Shell>;
+  if (gate.loading) return shell(<View style={s.center}><ActivityIndicator color={accent} /></View>);
+  if (gate.blocked) return shell(<GeoBlockCard country={gate.country} accent={accent} />);
+  if (!matches) return shell(<View style={s.center}>{feedError ? <Text style={s.muted}>{feedError}</Text> : <ActivityIndicator color={accent} />}</View>);
+  if (!match) return shell(<Text style={[s.muted, { textAlign: 'center', marginTop: SP[8] }]}>No matches open right now.</Text>);
 
-  const [home, away] = TEAMS[match.fixtureId] ?? ['Home', 'Away'];
+  const [home, away] = teamsOf(match);
   const names = [`${home} win`, 'Draw', `${away} win`];
-  const paused = (match.reason ?? 0) > 0;
+  const codes = [clubOf(home).code, 'DRAW', clubOf(away).code];
+  const reason = match.reason ?? 0;
+  const paused = reason > 0;
+  const varOpen = reason === 3;
   const final = match.final;
+  const upcoming = !final && !!match.kickoff && match.kickoff > Date.now();
+  const inPlay = !final && !upcoming && (!!match.started || (match.clock ?? 0) > 0);
+  const status = final ? 'FULL TIME' : upcoming ? kickoffLabel(match.kickoff!) : inPlay ? `${Math.floor((match.clock ?? 0) / 60)}'` : 'KICKOFF SOON';
+  const score = final ? { home: final.home, away: final.away } : inPlay ? (match.score ?? { home: 0, away: 0 }) : null;
+
   const band = match.prices?.[String(outcome)];
   const entry = band ? (side === LONG ? band.high : band.low) : 0;
   const perUnitRisk = side === LONG ? entry : 1 - entry;
   const units = band && perUnitRisk > 0 ? (stake * lev) / perUnitRisk : 0;
   const winIf = side === LONG ? units * (1 - entry) : units * entry;
 
-  const pos = acct?.position && acct.position.size > 0n ? acct.position : null;
-  const exitP = final ? (match.result === outcome ? 1 : 0) : pos && band ? (pos.side === LONG ? band.low : band.high) : 0;
-  const pnl = pos ? (Number(pos.size) / 1e6) * (exitP - pos.entry / 1e6) * (pos.side === LONG ? 1 : -1) : 0;
-  const clock = final ? `FT  ${final.home}-${final.away}` : `${Math.floor((match.clock ?? 0) / 60)}'`;
 
-  return (
-    <Shell insets={insets} onBack={() => safeBack(router)}>
-      {/* matches */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SP[2] }} style={{ marginBottom: SP[4] }}>
+  const key = (['home', 'draw', 'away'] as const)[outcome];
+  const points = (match.history ?? []).map((h) => ({ t: h.t, clock: h.clock, v: h[key], paused: !!h.reason }));
+  const elderLine = activeElder?.wisdom?.length ? activeElder.wisdom[match.fixtureId % activeElder.wisdom.length] : '';
+  const sideTint = side === LONG ? UP : DOWN;
+  const mine = acct?.positions ?? [];
+  const chartEntry = mine[outcome] ? { price: mine[outcome]!.entry / 1e6, long: mine[outcome]!.side === LONG } : null;
+  const toKick = upcoming ? match.kickoff! - Date.now() : 0;
+  const kickNote = upcoming ? `Kickoff in ${Math.floor(toKick / 3600e3) ? `${Math.floor(toKick / 3600e3)}h ` : ''}${Math.floor((toKick % 3600e3) / 60e3)}m. Prices move most once the match starts.` : '';
+  const canTrade = !!band && !paused && !final && !busy;
+
+  return shell(
+    <>
+      {/* the matches */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SP[2], paddingRight: SP[4] }} style={{ marginBottom: SP[3] }}>
         {matches.map((m) => {
-          const t = TEAMS[m.fixtureId] ?? ['Home', 'Away'];
+          const [h, a] = teamsOf(m);
           const on = m.fixtureId === match.fixtureId;
+          const isLive = !m.final && !!m.kickoff && m.kickoff <= Date.now();
+          const tag = m.final ? 'FT' : isLive ? 'LIVE' : m.kickoff ? new Date(m.kickoff).toLocaleDateString(undefined, { weekday: 'short' }) : '';
           return (
-            <Pressable key={m.fixtureId} onPress={() => { setFixtureId(m.fixtureId); setMsg(''); }} style={[s.chip, on && s.chipOn]}>
-              <Text style={[s.chipText, on && s.chipTextOn]}>{t[0]} v {t[1]}</Text>
-              {m.final ? <Text style={s.chipSub}>FT</Text> : null}
-            </Pressable>
+            <Press key={m.fixtureId} onPress={() => { setFixtureId(m.fixtureId); setMsg(''); }} label={`${h} v ${a}`}>
+              <View style={[s.chip, on && { borderColor: accent + 'AA', backgroundColor: accent + '1F' }]}>
+                <ClubBadge name={h} size={26} />
+                <Text style={[s.chipText, on && { color: INK }]}>{clubOf(h).code} v {clubOf(a).code}</Text>
+                <ClubBadge name={a} size={26} />
+                <Text style={[s.chipTag, isLive && { color: DOWN }]}>{tag}</Text>
+              </View>
+            </Press>
           );
         })}
       </ScrollView>
 
-      <View style={s.scoreRow}>
-        <Text style={s.teams}>{home} <Text style={s.v}>v</Text> {away}</Text>
-        <Text style={s.clock}>{clock}</Text>
-      </View>
+      <Scoreboard home={home} away={away} score={score} status={status} live={inPlay} reduced={reduced} />
+      {!!activeElder && !!elderLine && (
+        <ElderWatching name={activeElder.name} region={activeElder.regionLabel} line={elderLine} avatar={activeElder.avatar} accent={accent} />
+      )}
 
       {final && !match.prices ? (
-        <View style={[s.card, { alignItems: 'center' }]}><Text style={s.muted}>Full time. Every position has settled at 1 or 0.</Text></View>
+        <Metal accent={accent} style={{ marginTop: SP[5], padding: SP[5], alignItems: 'center' } as any}>
+          <Text style={s.muted}>Full time. Every position has settled at 1 or 0.</Text>
+        </Metal>
       ) : (
         <>
           {/* the three outcomes */}
@@ -144,124 +166,119 @@ function Inner() {
               const p = match.prices?.[String(i)];
               const on = i === outcome;
               return (
-                <Pressable key={n} onPress={() => { setOutcome(i); setMsg(''); }} style={[s.outcome, on && s.outcomeOn]}>
-                  <Text style={s.outcomeName} numberOfLines={1}>{n}</Text>
-                  <Text style={[s.outcomePct, on && { color: GOLD }]}>{p ? pct(p.price) : '–'}</Text>
-                </Pressable>
+                <View key={n} style={{ flex: 1 }}>
+                  <Press onPress={() => { setOutcome(i); setMsg(''); }} label={n}>
+                    <Metal accent={accent} selected={on} style={s.outcome as any}>
+                      <Text style={[s.outcomeCode, on && { color: accent }]}>{codes[i]}</Text>
+                      {p ? <Tick value={p.price} text={pct(p.price)} style={s.outcomePct} reduced={reduced} /> : <Text style={s.outcomePct}>–</Text>}
+                    </Metal>
+                  </Press>
+                </View>
               );
             })}
           </View>
 
           {band && (
-            <>
-              <View style={s.bigRow}>
-                <Text style={s.big}>{pct(band.price)}</Text>
+            <View style={s.priceRow}>
+              <Tick value={band.price} text={pct(band.price)} style={s.big} reduced={reduced} />
+              <View style={{ flex: 1 }}>
                 <Text style={s.bigLabel}>{names[outcome]}</Text>
+                <Text style={s.band}>Buy {pct(band.high)}  ·  Sell {pct(band.low)}</Text>
               </View>
-              <Text style={s.band}>Buy {pct(band.high)}  ·  Sell {pct(band.low)}  ·  TxLINE's own range</Text>
-            </>
-          )}
-
-          {(paused || final) && (
-            <View style={s.pause}>
-              <PauseCircle size={16} color={HOLD} />
-              <Text style={s.pauseText}>
-                {final ? 'Full time. Positions settle at 1 or 0.' : `Trading paused: ${PAUSE_REASON[match.reason ?? 0]}. Nobody can trade or be liquidated until it's decided.`}
-              </Text>
             </View>
           )}
 
-          <Chart history={match.history} outcome={outcome} />
-          {stats && stats.trades > 0 && (
-            <Text style={s.statsLine}>{stats.traders} {stats.traders === 1 ? 'trader' : 'traders'}  ·  {stats.trades} trades  ·  ${Math.round(stats.volume).toLocaleString()} traded  ·  {stats.pauses.length} {stats.pauses.length === 1 ? 'pause' : 'pauses'}</Text>
-          )}
+          {/* the line, with the match's moments drawn over it */}
+          <View>
+            <ScrubChart points={points} accent={accent} frozen={paused} reduced={reduced} entry={chartEntry} />
+            <Moments event={match.event ?? null} varOpen={varOpen} home={home} away={away} reduced={reduced} />
+          </View>
+          <View style={s.chartFoot}>
+            <Text style={[s.foot, { flex: 1 }]}>{paused && !varOpen ? `Paused: ${PAUSE_REASON[reason]}` : kickNote || 'Drag along the line to read any minute'}</Text>
+            {stats && stats.trades > 0 && <Text style={s.foot}>{stats.traders} trading  ·  {stats.trades} {stats.trades === 1 ? "trade" : "trades"}</Text>}
+          </View>
 
           {/* the ticket */}
-          <View style={s.card}>
-            <View style={s.sides}>
-              <Pressable onPress={() => setSide(LONG)} style={[s.side, side === LONG ? { backgroundColor: UP } : s.sideOff]}>
-                <Text style={[s.sideText, side !== LONG && { color: ILOWA_COLORS.textMuted }]}>Long</Text>
-              </Pressable>
-              <Pressable onPress={() => setSide(SHORT)} style={[s.side, side === SHORT ? { backgroundColor: DOWN } : s.sideOff]}>
-                <Text style={[s.sideText, side !== SHORT && { color: ILOWA_COLORS.textMuted }]}>Short</Text>
-              </Pressable>
-            </View>
-
+          <Metal accent={accent} style={s.ticket as any}>
+            <Segmented options={['Long', 'Short']} index={side} onChange={setSide} tint={[UP, DOWN]} reduced={reduced} />
             <Text style={s.label}>Stake</Text>
-            <View style={s.pills}>
-              {STAKES.map((v) => (
-                <Pressable key={v} onPress={() => setStake(v)} style={[s.pill, stake === v && s.pillOn]}>
-                  <Text style={[s.pillText, stake === v && s.pillTextOn]}>${v}</Text>
-                </Pressable>
-              ))}
-              <TextInput
-                value={STAKES.includes(stake) ? '' : String(stake)}
-                onChangeText={(t) => { const n = Math.floor(Number(t.replace(/[^0-9]/g, ''))); if (n > 0) setStake(Math.min(n, 1000)); }}
-                placeholder="Other" placeholderTextColor={ILOWA_COLORS.textMuted} keyboardType="number-pad"
-                style={[s.pill, s.input, !STAKES.includes(stake) && s.pillOn]}
-              />
-            </View>
-
+            <Segmented options={STAKES.map((v) => `$${v}`)} index={Math.max(0, STAKES.indexOf(stake))} onChange={(i) => setStake(STAKES[i])} tint={accent} reduced={reduced} />
             <Text style={s.label}>Leverage</Text>
-            <View style={s.pills}>
-              {[1, 2, 3].map((l) => (
-                <Pressable key={l} onPress={() => setLev(l)} style={[s.pill, { flex: 1 }, lev === l && s.pillOn]}>
-                  <Text style={[s.pillText, lev === l && s.pillTextOn]}>{l}x</Text>
-                </Pressable>
-              ))}
+            <Segmented options={['1x', '2x', '3x']} index={lev - 1} onChange={(i) => setLev(i + 1)} tint={accent} reduced={reduced} />
+
+            <View style={s.rows}>
+              <Row k="Entry" v={band ? pct(entry) : '–'} />
+              <Row k="Units" v={units.toFixed(1)} />
+              <Row k="If you're right at full time" v={`+${usd(winIf)}`} color={UP} />
+              <Row k="Most you can lose" v={usd(stake)} />
             </View>
 
-            <Row k="Entry" v={band ? pct(entry) : '–'} />
-            <Row k="Units" v={units.toFixed(1)} />
-            <Row k="If you're right at full time" v={`+${usd(winIf)}`} color={UP} />
-            <Row k="Most you can lose" v={usd(stake)} />
-
-            <Pressable
-              disabled={!band || paused || !!final || !!busy}
-              onPress={() => act('open', () => open({
-                fixtureId: match.fixtureId, outcome, side, leverage: lev, stake: BigInt(stake * 1e6),
-                size: BigInt(Math.floor(units * 1e6)), balance: acct?.balance ?? 0n, wallet: acct?.wallet ?? 0n,
-              }))}
-              style={[s.go, (!band || paused || !!final || !!busy) && s.goOff]}
-            >
-              <Text style={s.goText}>{busy === 'open' ? 'Opening…' : paused ? 'Paused' : `Open ${side === LONG ? 'long' : 'short'}`}</Text>
-            </Pressable>
+            <Press disabled={!canTrade} label={`Open ${side === LONG ? 'long' : 'short'}`}
+              onPress={() => act('open', async () => {
+                await open({
+                  fixtureId: match.fixtureId, outcome, side, leverage: lev, stake: BigInt(stake * 1e6),
+                  size: BigInt(Math.floor(units * 1e6)), balance: acct?.balance ?? 0n, wallet: acct?.wallet ?? 0n,
+                });
+                setConfirmed({ tint: sideTint, text: `You're ${side === LONG ? 'long' : 'short'} ${codes[outcome] === 'DRAW' ? 'the draw' : codes[outcome]}: ${units.toFixed(1)} units at ${pct(entry)}, $${stake} at ${lev}x. It's on the line above and in your positions below.` });
+              })}
+              style={s.cta}>
+              <LinearGradient colors={[sideTint, sideTint + 'C8']} style={StyleSheet.absoluteFill} />
+              <LinearGradient colors={['rgba(255,255,255,0.3)', 'rgba(255,255,255,0)']} locations={[0, 0.55]} style={StyleSheet.absoluteFill} />
+              <Text style={[s.ctaText, { color: inkOn(sideTint) }]}>
+                {busy === 'open' ? 'Opening…' : varOpen ? 'Waiting for VAR' : paused ? 'Paused' : `${side === LONG ? 'Long' : 'Short'} ${codes[outcome] === 'DRAW' ? 'the draw' : codes[outcome]}  ·  $${stake} at ${lev}x`}
+              </Text>
+            </Press>
             {!!msg && <Text style={s.err}>{msg}</Text>}
+            {confirmed && <Confirmed text={confirmed.text} tint={confirmed.tint} reduced={reduced} />}
             <Text style={s.note}>Cash out any minute. Below 40% of your stake, anyone can close you out, but never while play is under review.</Text>
-          </View>
+          </Metal>
         </>
       )}
 
-      {/* your position */}
-      {pos && (
-        <View style={s.card}>
-          <Text style={s.cardTitle}>Your {pos.side === LONG ? 'long' : 'short'} on {names[outcome]}</Text>
-          <Row k="Units" v={(Number(pos.size) / 1e6).toFixed(1)} />
-          <Row k="Entry" v={pct(pos.entry / 1e6)} />
-          <Row k={final ? 'Settles at' : 'Cash out now at'} v={pct(exitP)} />
-          <Row k="Profit or loss" v={`${pnl >= 0 ? '+' : '−'}${usd(Math.abs(pnl))}`} color={pnl >= 0 ? UP : DOWN} />
-          <Pressable disabled={(paused && !final) || !!busy} onPress={() => act('out', () => cashOut(match.fixtureId, outcome, !!final))}
-            style={[s.goGhost, ((paused && !final) || !!busy) && s.goOff]}>
-            <Text style={s.goGhostText}>{busy === 'out' ? 'Cashing out…' : final ? 'Claim' : 'Cash out'}</Text>
-          </Pressable>
+      {/* your positions on this match */}
+      {mine.some(Boolean) && (
+        <View style={{ marginTop: SP[5] }}>
+          <Text style={s.overline}>YOUR POSITIONS</Text>
+          {mine.map((p, i) => {
+            if (!p) return null;
+            const b = match.prices?.[String(i)];
+            const exit = final ? (match.result === i ? 1 : 0) : b ? (p.side === LONG ? b.low : b.high) : p.entry / 1e6;
+            const gain = (Number(p.size) / 1e6) * (exit - p.entry / 1e6) * (p.side === LONG ? 1 : -1);
+            const tint = gain >= 0 ? UP : DOWN;
+            return (
+              <Press key={i} onPress={() => setOutcome(i)} label={`Your ${p.side === LONG ? 'long' : 'short'} on ${names[i]}`}>
+                <Metal accent={tint} selected={i === outcome} style={s.card as any}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={s.cardTitle}>{p.side === LONG ? 'Long' : 'Short'} {codes[i] === 'DRAW' ? 'the draw' : codes[i]}</Text>
+                    <Tick value={gain} text={`${gain >= 0 ? '+' : '−'}${usd(Math.abs(gain))}`} style={[s.pnl, { color: tint }]} reduced={reduced} />
+                  </View>
+                  <Text style={s.muted}>{(Number(p.size) / 1e6).toFixed(1)} units from {pct(p.entry / 1e6)}  ·  {final ? 'settles at' : 'cash out at'} {pct(exit)}</Text>
+                  <Press disabled={(paused && !final) || !!busy} onPress={() => act('out', () => cashOut(match.fixtureId, i, !!final))} style={s.ghost} label="Cash out">
+                    <Text style={[s.ghostText, { color: accent }]}>{busy === 'out' ? 'Cashing out…' : final ? 'Claim' : `Cash out ${gain >= 0 ? '+' : '−'}${usd(Math.abs(gain))}`}</Text>
+                  </Press>
+                </Metal>
+              </Press>
+            );
+          })}
         </View>
       )}
 
-      {/* the public match log for this match */}
+      {/* the public match log */}
       {stats && (() => {
         const rows = [
-          ...stats.recent.filter((r) => r.fixtureId === match.fixtureId).map((r) => ({ t: r.t, key: r.sig + r.kind, pause: false, text: `${r.who}…  ${r.kind === 'open' ? (r.side === LONG ? 'went long' : 'went short') : r.kind === 'claim' ? 'claimed' : r.kind === 'liquidated' ? 'was closed out' : 'cashed out'}  ${names[r.outcome]}  ·  ${r.size.toFixed(1)} @ ${pct(r.price)}` })),
-          ...stats.pauses.filter((p) => p.fixtureId === match.fixtureId).map((p) => ({ t: p.t, key: 'p' + p.t, pause: true, text: `${p.minute}'  Trading paused: ${PAUSE_REASON[p.reason]}` })),
+          ...stats.recent.filter((r) => r.fixtureId === match.fixtureId).map((r) => ({ t: r.t, key: r.sig + r.kind, pause: false, up: r.kind === 'open' ? r.side === LONG : null, text: `${r.who}…  ${r.kind === 'open' ? (r.side === LONG ? 'long' : 'short') : r.kind === 'claim' ? 'claimed' : r.kind === 'liquidated' ? 'closed out' : 'cashed out'}  ${codes[r.outcome]}  ·  ${r.size.toFixed(1)} @ ${pct(r.price)}` })),
+          ...stats.pauses.filter((p) => p.fixtureId === match.fixtureId).map((p) => ({ t: p.t, key: 'p' + p.t, pause: true, up: null as boolean | null, text: `${p.minute}'  Paused: ${PAUSE_REASON[p.reason]}` })),
         ].sort((a, b) => b.t - a.t).slice(0, 12);
         if (!rows.length) return null;
         return (
-          <View style={s.card}>
-            <Text style={s.cardTitle}>Match log</Text>
-            <Text style={[s.note, { marginTop: SP[1] }]}>Every trade here is read back from the Live program on Solana.</Text>
+          <View style={s.log}>
+            <Text style={s.overline}>MATCH LOG</Text>
+            <Text style={[s.note, { marginTop: 2, marginBottom: SP[2] }]}>Every trade here is read back from the Live program on Solana.</Text>
             {rows.map((r) => (
               <View key={r.key} style={s.logRow}>
                 <Text style={s.logTime}>{new Date(r.t).toISOString().slice(11, 16)}</Text>
-                <Text style={[s.logText, r.pause && { color: HOLD }]} numberOfLines={1}>{r.text}</Text>
+                <View style={[s.logDot, { backgroundColor: r.pause ? WISDOM : r.up == null ? MUTED : r.up ? UP : DOWN }]} />
+                <Text style={[s.logText, r.pause && { color: '#C9B8FF' }]} numberOfLines={1}>{r.text}</Text>
               </View>
             ))}
           </View>
@@ -269,18 +286,17 @@ function Inner() {
       })()}
 
       {/* test dollars */}
-      <View style={s.card}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: SP[2], marginBottom: SP[2] }}>
-          <Wallet size={16} color={GOLD} /><Text style={s.cardTitle}>Test dollars</Text>
+      <View style={s.wallet}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.overline}>TEST DOLLARS</Text>
+          <Text style={s.walletLine}>{acct ? usdMicro(acct.balance) : '–'} in Live  ·  {acct ? usdMicro(acct.wallet) : '–'} on this device</Text>
         </View>
-        <Row k="In your trading key" v={acct ? usdMicro(acct.wallet) : '–'} />
-        <Row k="In Live" v={acct ? usdMicro(acct.balance) : '–'} />
-        <Pressable disabled={!!busy} onPress={() => act('faucet', () => faucet())} style={[s.goGhost, !!busy && s.goOff]}>
-          <Text style={s.goGhostText}>{busy === 'faucet' ? 'Sending…' : 'Get 100 test dollars'}</Text>
-        </Pressable>
-        <Text style={s.note}>Devnet test money. Your trading key stays on this device, so trades need no wallet popup.</Text>
+        <Press disabled={!!busy} onPress={() => act('faucet', () => faucet())} style={s.ghostSmall} label="Get 100 test dollars">
+          <Text style={[s.ghostText, { color: accent }]}>{busy === 'faucet' ? 'Sending…' : '+ $100'}</Text>
+        </Press>
       </View>
-    </Shell>
+      <Text style={[s.note, { textAlign: 'center' }]}>Devnet test money. Your trading key stays on this device, so trades need no wallet popup.</Text>
+    </>
   );
 }
 
@@ -289,11 +305,8 @@ function Shell({ children, insets, onBack }: { children: React.ReactNode; insets
     <View style={[s.root, { paddingTop: insets.top }]}>
       <RegionalBackdrop />
       <View style={s.header}>
-        <Pressable onPress={onBack} style={s.iconBtn} hitSlop={8}><ArrowLeft size={22} color={ILOWA_COLORS.textPrimary} /></Pressable>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: SP[2] }}>
-          <Text style={s.headerTitle}>Live</Text>
-          <View style={s.livePill}><Zap size={10} color={ILOWA_COLORS.deepBlack} /><Text style={s.livePillText}>LIVE</Text></View>
-        </View>
+        <Pressable onPress={onBack} style={s.iconBtn} hitSlop={8} accessibilityLabel="Back"><ArrowLeft size={22} color={INK} /></Pressable>
+        <Text style={s.headerTitle}>Live</Text>
         <View style={{ width: 36 }} />
       </View>
       <ScrollView style={s.scroll} contentContainerStyle={{ paddingBottom: insets.bottom + SP[12] }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
@@ -312,93 +325,58 @@ function Row({ k, v, color }: { k: string; v: string; color?: string }) {
   );
 }
 
-/** The outcome's probability over the match, with pauses marked in amber. */
-function Chart({ history, outcome }: { history: LiveMatch['history']; outcome: number }) {
-  const [w, setW] = useState(0);
-  const H = 140;
-  const key = (['home', 'draw', 'away'] as const)[outcome];
-  if (!history || history.length < 2) return <View style={[s.chart, { height: H, justifyContent: 'center' }]}><Text style={[s.muted, { textAlign: 'center' }]}>The chart fills in as prices move.</Text></View>;
-  const t0 = history[0].t, t1 = history[history.length - 1].t || t0 + 1;
-  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * w;
-  const y = (p: number) => H - p * H;
-  const pts = history.map((h) => `${x(h.t).toFixed(1)},${y(h[key]).toFixed(1)}`).join(' ');
-  return (
-    <View style={[s.chart, { height: H }]} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
-      {w > 0 && (
-        <Svg width={w} height={H}>
-          {[0.25, 0.5, 0.75].map((g) => <Line key={g} x1={0} x2={w} y1={y(g)} y2={y(g)} stroke="rgba(255,255,255,0.06)" strokeWidth={1} />)}
-          {history.filter((h) => h.reason).map((h) => <Rect key={h.t} x={x(h.t) - 1} y={0} width={2} height={H} fill={HOLD} opacity={0.35} />)}
-          <Polyline points={pts} fill="none" stroke={GOLD} strokeWidth={2} strokeLinejoin="round" />
-        </Svg>
-      )}
-    </View>
-  );
-}
-
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: ILOWA_COLORS.deepBlack },
+  root: { flex: 1, backgroundColor: ILOWA_COLORS.cosmicPurple },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: SP[4], paddingVertical: SP[3] },
   iconBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  headerTitle: { ...TYPE.h3, color: ILOWA_COLORS.textPrimary, fontWeight: '700' },
-  livePill: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: GOLD, borderRadius: RAD.pill, paddingHorizontal: SP[2], paddingVertical: 2 },
-  livePillText: { ...TYPE.caption, color: ILOWA_COLORS.deepBlack, fontWeight: '800', letterSpacing: 0.8 },
+  headerTitle: { ...TYPE.h3, color: INK, fontWeight: '700', letterSpacing: 0.4 },
   scroll: { flex: 1, paddingHorizontal: SP[4] },
   center: { paddingVertical: SP[12], alignItems: 'center' },
-  muted: { ...TYPE.bodySm, color: ILOWA_COLORS.textMuted },
+  muted: { ...TYPE.bodySm, color: MUTED },
 
-  chip: { ...GLASS.subtle, paddingHorizontal: SP[4], paddingVertical: SP[2], borderRadius: RAD.pill, flexDirection: 'row', gap: SP[2], alignItems: 'center' },
-  chipOn: { backgroundColor: GOLD + '22', borderColor: GOLD + '55' },
-  chipText: { ...TYPE.bodySm, color: ILOWA_COLORS.textMuted, fontWeight: '600' },
-  chipTextOn: { color: GOLD },
-  chipSub: { ...TYPE.caption, color: ILOWA_COLORS.textMuted },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 6, paddingRight: SP[3], paddingVertical: 6, borderRadius: RAD.pill, borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', backgroundColor: 'rgba(14,11,26,0.7)' },
+  chipText: { fontFamily: 'Sora', fontWeight: '700', fontSize: 12, letterSpacing: 0.4, color: MUTED },
+  chipTag: { ...TYPE.caption, color: MUTED, marginLeft: 2 },
 
-  scoreRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: SP[3] },
-  teams: { ...TYPE.h2, color: ILOWA_COLORS.textPrimary },
-  v: { color: ILOWA_COLORS.textMuted, fontWeight: '400' },
-  clock: { ...TYPE.h3, color: ILOWA_COLORS.textSecondary, fontVariant: ['tabular-nums'] },
+  outcomes: { flexDirection: 'row', gap: SP[2], marginTop: SP[5] },
+  outcome: { paddingVertical: SP[3], paddingHorizontal: SP[3] },
+  outcomeCode: { fontFamily: 'Sora', fontWeight: '700', fontSize: 11, letterSpacing: 1.2, color: MUTED },
+  outcomePct: { fontFamily: 'Sora', fontWeight: '700', fontSize: 20, color: INK, fontVariant: ['tabular-nums'], marginTop: 2 },
 
-  outcomes: { flexDirection: 'row', gap: SP[2] },
-  outcome: { flex: 1, ...GLASS.card, padding: SP[3] },
-  outcomeOn: { borderColor: GOLD + '66' },
-  outcomeName: { ...TYPE.caption, color: ILOWA_COLORS.textMuted },
-  outcomePct: { ...TYPE.h2, color: ILOWA_COLORS.textPrimary, fontVariant: ['tabular-nums'], marginTop: 2 },
+  priceRow: { flexDirection: 'row', alignItems: 'center', gap: SP[3], marginTop: SP[5] },
+  big: { fontFamily: 'Sora', fontWeight: '800', fontSize: 48, lineHeight: 54, letterSpacing: -1.5, color: INK, fontVariant: ['tabular-nums'] },
+  bigLabel: { ...TYPE.body, color: INK, fontWeight: '600' },
+  band: { ...TYPE.caption, color: MUTED, fontVariant: ['tabular-nums'], marginTop: 2 },
 
-  bigRow: { flexDirection: 'row', alignItems: 'baseline', gap: SP[3], marginTop: SP[5] },
-  big: { ...TYPE.display, fontSize: 52, lineHeight: 58, color: ILOWA_COLORS.textPrimary, fontVariant: ['tabular-nums'] },
-  bigLabel: { ...TYPE.body, color: ILOWA_COLORS.textSecondary },
-  band: { ...TYPE.caption, color: ILOWA_COLORS.textMuted, marginTop: SP[1] },
+  chartFoot: { flexDirection: 'row', justifyContent: 'space-between', marginTop: SP[1] },
+  foot: { ...TYPE.caption, color: MUTED, fontVariant: ['tabular-nums'] },
 
-  pause: { flexDirection: 'row', gap: SP[2], alignItems: 'center', marginTop: SP[3], padding: SP[3], borderRadius: RAD.md, backgroundColor: STATE.pending.bg, borderWidth: 1, borderColor: STATE.pending.border },
-  pauseText: { ...TYPE.bodySm, color: HOLD, fontWeight: '600', flex: 1 },
-
-  chart: { marginTop: SP[4], marginBottom: SP[2] },
-  statsLine: { ...TYPE.caption, color: ILOWA_COLORS.textSecondary, fontVariant: ['tabular-nums'] },
-  logRow: { flexDirection: 'row', gap: SP[3], paddingVertical: 6, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.05)' },
-  logTime: { ...TYPE.caption, color: ILOWA_COLORS.textMuted, fontVariant: ['tabular-nums'], width: 40 },
-  logText: { ...TYPE.caption, color: ILOWA_COLORS.textSecondary, flex: 1 },
-
-  card: { ...GLASS.elevated, padding: SP[4], marginTop: SP[4] },
-  cardTitle: { ...TYPE.h3, color: ILOWA_COLORS.textPrimary },
-  sides: { flexDirection: 'row', gap: SP[2] },
-  side: { flex: 1, borderRadius: RAD.md, paddingVertical: SP[3], alignItems: 'center' },
-  sideOff: { backgroundColor: 'rgba(255,255,255,0.04)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)' },
-  sideText: { ...TYPE.h3, color: ILOWA_COLORS.deepBlack, fontWeight: '800' },
-  label: { ...TYPE.overline, color: ILOWA_COLORS.textMuted, marginTop: SP[4], marginBottom: SP[2], textTransform: 'uppercase' },
-  pills: { flexDirection: 'row', gap: SP[2] },
-  pill: { ...GLASS.subtle, paddingVertical: SP[2], paddingHorizontal: SP[3], borderRadius: RAD.sm, alignItems: 'center', minWidth: 56 },
-  pillOn: { backgroundColor: GOLD + '22', borderColor: GOLD + '55' },
-  pillText: { ...TYPE.bodySm, color: ILOWA_COLORS.textSecondary, fontWeight: '700' },
-  pillTextOn: { color: GOLD },
-  input: { ...TYPE.bodySm, color: ILOWA_COLORS.textPrimary, flex: 1, fontSize: 16, textAlign: 'center' },
-
+  ticket: { padding: SP[4], marginTop: SP[5] },
+  label: { ...TYPE.overline, color: MUTED, marginTop: SP[4], marginBottom: SP[2] },
+  rows: { marginTop: SP[4], paddingTop: SP[2], borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.06)' },
   row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5 },
-  rowK: { ...TYPE.bodySm, color: ILOWA_COLORS.textMuted },
-  rowV: { ...TYPE.bodySm, color: ILOWA_COLORS.textPrimary, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  go: { marginTop: SP[4], backgroundColor: GOLD, borderRadius: RAD.md, paddingVertical: SP[3] + 2, alignItems: 'center' },
-  goOff: { opacity: 0.35 },
-  goText: { ...TYPE.h3, color: ILOWA_COLORS.deepBlack, fontWeight: '800' },
-  goGhost: { marginTop: SP[3], ...GLASS.subtle, borderColor: GOLD + '44', borderRadius: RAD.md, paddingVertical: SP[3], alignItems: 'center' },
-  goGhostText: { ...TYPE.bodySm, color: GOLD, fontWeight: '800' },
+  rowK: { ...TYPE.bodySm, color: MUTED },
+  rowV: { ...TYPE.bodySm, color: INK, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  cta: { marginTop: SP[4], borderRadius: RAD.md, paddingVertical: SP[4], alignItems: 'center', overflow: 'hidden' },
+  ctaText: { fontFamily: 'Sora', fontWeight: '800', fontSize: 15, letterSpacing: 0.3 },
   err: { ...TYPE.bodySm, color: DOWN, marginTop: SP[2] },
-  note: { ...TYPE.caption, color: ILOWA_COLORS.textMuted, marginTop: SP[3], lineHeight: 16 },
+  note: { ...TYPE.caption, color: MUTED, marginTop: SP[3], lineHeight: 16 },
+
+  card: { padding: SP[4], marginTop: SP[4] },
+  cardTitle: { ...TYPE.h3, color: INK },
+  pnlRow: { flexDirection: 'row', alignItems: 'baseline', gap: SP[3], marginVertical: SP[2] },
+  pnl: { fontFamily: 'Sora', fontWeight: '800', fontSize: 30, fontVariant: ['tabular-nums'] },
+  ghost: { marginTop: SP[3], borderRadius: RAD.md, paddingVertical: SP[3], alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(255,255,255,0.04)' },
+  ghostSmall: { borderRadius: RAD.pill, paddingVertical: SP[2], paddingHorizontal: SP[4], borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(255,255,255,0.04)' },
+  ghostText: { fontFamily: 'Sora', fontWeight: '700', fontSize: 14 },
+
+  log: { marginTop: SP[6] },
+  overline: { ...TYPE.overline, color: MUTED },
+  logRow: { flexDirection: 'row', alignItems: 'center', gap: SP[2], paddingVertical: 6 },
+  logTime: { ...TYPE.caption, color: MUTED, fontVariant: ['tabular-nums'], width: 38 },
+  logDot: { width: 6, height: 6, borderRadius: 3 },
+  logText: { ...TYPE.caption, color: 'rgba(241,238,247,0.85)', flex: 1 },
+
+  wallet: { flexDirection: 'row', alignItems: 'center', gap: SP[3], marginTop: SP[6], paddingTop: SP[4], borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.06)' },
+  walletLine: { ...TYPE.bodySm, color: INK, marginTop: 2, fontVariant: ['tabular-nums'] },
 });

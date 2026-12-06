@@ -79,18 +79,21 @@ async function usdcMint() {
   return mint;
 }
 
-export type Account = { address: string; wallet: bigint; balance: bigint; position: Position | null };
+export type Account = { address: string; wallet: bigint; balance: bigint; position: Position | null; positions: (Position | null)[] };
 export async function account(fixtureId?: number, outcome?: number): Promise<Account> {
   const k = await tradingKey();
   const conn = rpc();
   const m = await usdcMint();
-  const keys = [traderPda(k.publicKey), ata(k.publicKey, m), fixtureId != null && outcome != null ? positionPda(marketPda(fixtureId, outcome), k.publicKey) : null];
-  const [t, w, p] = await conn.getMultipleAccountsInfo(keys.filter(Boolean) as PublicKey[]);
+  // the trader, their dollars, and their position on each of the match's three outcomes, in one read
+  const pos = fixtureId != null ? [0, 1, 2].map((o) => positionPda(marketPda(fixtureId, o), k.publicKey)) : [];
+  const [t, w, ...ps] = await conn.getMultipleAccountsInfo([traderPda(k.publicKey), ata(k.publicKey, m), ...pos]);
+  const positions = ps.map((p) => (p && p.data.length ? readPosition(p.data as Buffer) : null)).map((p) => (p && p.size > 0n ? p : null));
   return {
     address: k.publicKey.toBase58(),
     balance: t ? readTraderBalance(t.data as Buffer) : 0n,
     wallet: w ? (w.data as Buffer).readBigUInt64LE(64) : 0n,
-    position: p && p.data.length ? readPosition(p.data as Buffer) : null,
+    position: outcome != null ? positions[outcome] ?? null : null,
+    positions,
   };
 }
 
@@ -151,6 +154,8 @@ export async function cashOut(fixtureId: number, outcome: number, settled: boole
 export type Band = { price: number; low: number; high: number };
 export type LiveMatch = {
   fixtureId: number; clock?: number; reason?: number; updated?: number;
+  /** from TxLINE's fixture list, via the keeper */
+  home?: string; away?: string; kickoff?: number; competition?: string;
   prices?: Record<string, Band>; history: { t: number; clock: number; home: number; draw: number; away: number; reason: number }[];
   final?: { home: number; away: number }; result?: number;
 };
@@ -159,7 +164,7 @@ export async function liveMatches(): Promise<LiveMatch[]> {
   if (!r.ok) throw new Error('Live prices are not reachable right now.');
   const list: LiveMatch[] = await r.json();
   // matches still to play or in play first, by kickoff; finished ones after
-  return list.sort((a, b) => (a.final ? 1 : 0) - (b.final ? 1 : 0) || (KICKOFF[a.fixtureId] ?? 0) - (KICKOFF[b.fixtureId] ?? 0));
+  return list.sort((a, b) => (a.final ? 1 : 0) - (b.final ? 1 : 0) || (a.kickoff ?? KICKOFF[a.fixtureId] ?? 0) - (b.kickoff ?? KICKOFF[b.fixtureId] ?? 0));
 }
 
 /** Team names for the fixtures the keeper is tracking. */
@@ -178,3 +183,8 @@ export type Stats = { traders: number; trades: number; volume: number; pauses: {
 export async function liveStats(): Promise<Stats | null> {
   try { const r = await fetch(`${LIVE_API}/stats.json`, { cache: 'no-store' } as RequestInit); return r.ok ? await r.json() : null; } catch { return null; }
 }
+
+/** Team names: from the feed, else the built-in list. */
+export const teamsOf = (m: LiveMatch): [string, string] => (m.home && m.away ? [m.home, m.away] : TEAMS[m.fixtureId] ?? ['Home', 'Away']);
+/** "Sat 13 Dec, 15:00" in the viewer's own time zone. */
+export const kickoffLabel = (t: number) => new Date(t).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
