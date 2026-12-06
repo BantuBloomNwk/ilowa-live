@@ -1,0 +1,2 @@
+{ "name": "live-line-keeper", "private": true, "type": "module",
+  "dependencies": { "@solana/kit": "^8.6.0", "@solana-program/token": "^0.16.1", "@solana-program/system": "^0.14.1" } }

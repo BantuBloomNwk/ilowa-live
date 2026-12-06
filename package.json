@@ -1,0 +1,11 @@
+{
+  "name": "live-line",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node tests/live.mjs" },
+  "dependencies": {
+    "@solana-program/token": "^0.16.1",
+    "@solana/kit": "^8.6.0",
+    "litesvm": "^1.6.2"
+  }
+}

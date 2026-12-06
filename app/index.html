@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101412">
+<title>Live Line</title>
+<style>
+  :root { --bg: #101412; --panel: #171d1a; --line: #26302b; --ink: #eef2ee; --mute: #8f9b94; --long: #3fcf8e; --short: #ff7a59; --hold: #f2c94c;
+    --ease: cubic-bezier(0.23, 1, 0.32, 1); color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; min-height: 100dvh; }
+  main { max-width: 480px; margin: 0 auto; padding: calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  h1 { font-size: 15px; letter-spacing: 0.04em; text-transform: uppercase; margin: 0; color: var(--mute); font-weight: 600; }
+  .clock { font-variant-numeric: tabular-nums; color: var(--mute); }
+  select { font: inherit; font-size: 16px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; margin: 14px 0; }
+  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .tab { appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 12px; padding: 10px 8px; font: inherit; text-align: left; touch-action: manipulation; user-select: none; transition: transform 140ms var(--ease), border-color 140ms; }
+  .tab:active { transform: scale(0.97); }
+  .tab[aria-pressed="true"] { border-color: var(--ink); }
+  .tab small { display: block; color: var(--mute); font-size: 12px; }
+  .tab b { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .big { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 4px; }
+  .big b { font-size: 56px; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .big span { color: var(--mute); }
+  .band { color: var(--mute); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .halt { display: none; margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in oklab, var(--hold) 16%, var(--panel)); color: var(--hold); font-weight: 600; }
+  .halted .halt { display: block; }
+  svg { display: block; width: 100%; height: 170px; margin: 16px 0 8px; }
+  .trade { margin-top: 18px; padding: 16px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
+  .row { display: flex; gap: 8px; }
+  .side { flex: 1; appearance: none; border: 0; border-radius: 12px; padding: 14px; font: inherit; font-weight: 700; color: #0c100e; touch-action: manipulation; user-select: none; transition: transform 140ms var(--ease), opacity 140ms; }
+  .side:active { transform: scale(0.97); }
+  .side.long { background: var(--long); } .side.short { background: var(--short); }
+  .side[aria-pressed="false"] { opacity: 0.35; }
+  label { display: block; color: var(--mute); font-size: 13px; margin: 14px 0 6px; }
+  input[type=number] { font: inherit; font-size: 16px; width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .lev { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .lev button { appearance: none; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 10px; padding: 10px; font: inherit; font-weight: 600; touch-action: manipulation; }
+  .lev button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 16px 0 0; font-variant-numeric: tabular-nums; }
+  dt { color: var(--mute); } dd { margin: 0; text-align: right; }
+  .go { width: 100%; margin-top: 16px; appearance: none; border: 0; border-radius: 12px; padding: 15px; font: inherit; font-weight: 700; background: var(--ink); color: var(--bg); touch-action: manipulation; transition: transform 140ms var(--ease), opacity 140ms; }
+  .go:active { transform: scale(0.97); }
+  .go:disabled { opacity: 0.35; }
+  .note { color: var(--mute); font-size: 12px; margin-top: 10px; }
+  .empty { color: var(--mute); padding: 40px 0; text-align: center; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Live Line</h1><span class="clock" id="clock"></span></header>
+  <select id="fixture" aria-label="Match"></select>
+  <div id="view"><p class="empty">Waiting for the keeper's first price…</p></div>
+</main>
+<script type="module">
+import * as T from './trade.mjs';
+// Reads the keeper's live prices. Names for this weekend's TxLINE fixtures.
+const NAMES = { 18146972: ['Chelsea', 'Liverpool'], 18146926: ['Brentford', 'Man City'], 18147071: ['Tottenham', 'Arsenal'], 18146967: ['Arsenal', 'Man City'] };
+const FEED = new URLSearchParams(location.search).get('feed') || `${T.API}/live.json`;
+const REASONS = ['', 'Goal being confirmed', 'Incident under review', 'VAR check', 'Event withdrawn'];
+const pct = (p) => (p * 100).toFixed(1) + '%';
+const usd = (n) => '$' + n.toFixed(2);
+const ui = { outcome: 0, side: 0, stake: 20, lev: 2 };
+let data = [];
+let acct = null, busy = '', msg = '';
+const $$ = (n) => '$' + (Number(n) / 1e6).toFixed(2);
+async function refresh() { const f = current(); try { acct = await T.state(f?.fixtureId, ui.outcome); } catch { acct = null; } render(); }
+const current = () => data.find((x) => String(x.fixtureId) === pick.value) || data[0];
+async function act(label, fn) { if (busy) return; busy = label; msg = ''; render(); try { await fn(); msg = ''; } catch (e) { msg = e.message; } busy = ''; await refresh(); }
+
+const $ = (id) => document.getElementById(id);
+const pick = $('fixture');
+pick.onchange = () => refresh();
+
+function chart(hist, o) {
+  const key = ['home', 'draw', 'away'][o];
+  if (hist.length < 2) return '';
+  const W = 440, H = 170, t0 = hist[0].t, t1 = hist.at(-1).t || t0 + 1;
+  const x = (t) => ((t - t0) / Math.max(1, t1 - t0)) * W, y = (p) => H - p * H;
+  const d = hist.map((h, i) => `${i ? 'L' : 'M'}${x(h.t).toFixed(1)},${y(h[key]).toFixed(1)}`).join('');
+  const halts = hist.filter((h) => h.reason).map((h) => `<line x1="${x(h.t)}" x2="${x(h.t)}" y1="0" y2="${H}" stroke="var(--hold)" stroke-opacity=".35" stroke-width="2"/>`).join('');
+  const grid = [0.25, 0.5, 0.75].map((g) => `<line x1="0" x2="${W}" y1="${y(g)}" y2="${y(g)}" stroke="var(--line)"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Probability over the match">${grid}${halts}<path d="${d}" fill="none" stroke="var(--ink)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function render() {
+  const f = data.find((x) => String(x.fixtureId) === pick.value) || data[0];
+  if (!f) return;
+  const [home, away] = NAMES[f.fixtureId] || ['Home', 'Away'];
+  if (!f.prices) { $('clock').textContent = f.final ? `FT ${f.final.home}-${f.final.away}` : ''; $('view').innerHTML = `<p class="empty">${f.final ? `Full time: ${home} ${f.final.home}-${f.final.away} ${away}. Every position has settled at 1 or 0.` : 'Waiting for the first live price…'}</p>`; return; }
+  const names = [`${home} win`, 'Draw', `${away} win`];
+  const p = f.prices[ui.outcome];
+  const halted = f.reason > 0 || f.final;
+  $('clock').textContent = f.final ? `FT ${f.final.home}-${f.final.away}` : `${Math.floor((f.clock || 0) / 60)}'`;
+  // a long buys at the top of the band, a short sells at the bottom
+  const entry = ui.side === 0 ? p.high : p.low;
+  const units = ui.stake * ui.lev / (ui.side === 0 ? entry : 1 - entry);
+  const winIf = ui.side === 0 ? units * (1 - entry) : units * entry;
+  const pos = acct?.position && acct.position.size > 0n ? acct.position : null;
+  const exitP = f.final ? (f.result === ui.outcome ? 1 : 0) : pos ? (pos.side === 0 ? p.low : p.high) : 0;
+  const pnl = pos ? (Number(pos.size) / 1e6) * (exitP - pos.entry / 1e6) * (pos.side === 0 ? 1 : -1) : 0;
+  $('view').className = halted ? 'halted' : '';
+  $('view').innerHTML = `
+    <div class="tabs">${names.map((n, i) => `<button class="tab" data-o="${i}" aria-pressed="${i === ui.outcome}"><small>${n}</small><b>${pct(f.prices[i].price)}</b></button>`).join('')}</div>
+    <div class="big"><b>${pct(p.price)}</b><span>${names[ui.outcome]}</span></div>
+    <div class="band">buy ${pct(p.high)} · sell ${pct(p.low)} · TxLINE's own band</div>
+    <div class="halt">${f.final ? 'Full time. Positions settle at 1 or 0.' : `Trading paused: ${REASONS[f.reason]}. Nobody can trade or be liquidated until it's decided.`}</div>
+    ${chart(f.history, ui.outcome)}
+    <section class="trade">
+      <div class="row">
+        <button class="side long" data-s="0" aria-pressed="${ui.side === 0}">Long</button>
+        <button class="side short" data-s="1" aria-pressed="${ui.side === 1}">Short</button>
+      </div>
+      <label for="stake">Your stake</label>
+      <input id="stake" type="number" inputmode="decimal" min="1" step="1" value="${ui.stake}">
+      <label>Leverage</label>
+      <div class="lev">${[1, 2, 3].map((l) => `<button data-l="${l}" aria-pressed="${l === ui.lev}">${l}x</button>`).join('')}</div>
+      <dl>
+        <dt>Entry</dt><dd>${pct(entry)}</dd>
+        <dt>Units</dt><dd>${units.toFixed(1)}</dd>
+        <dt>At the final whistle, if you're right</dt><dd>+${usd(winIf)}</dd>
+        <dt>Most you can lose</dt><dd>${usd(ui.stake)}</dd>
+      </dl>
+      <button class="go" id="go" ${halted || busy ? 'disabled' : ''}>${busy === 'open' ? 'Opening…' : halted ? 'Paused' : `Open ${ui.side === 0 ? 'long' : 'short'}`}</button>
+      ${msg ? `<p class="note" role="alert" style="color:var(--short)">${msg}</p>` : ''}
+      <p class="note">Cash out any minute at the band. Below 40% of your stake, anyone can close you out, but never while play is under review.</p>
+    </section>
+    ${pos ? `<section class="trade" aria-label="Your position">
+      <dl style="margin:0">
+        <dt>Your ${pos.side === 0 ? 'long' : 'short'} on ${names[ui.outcome]}</dt><dd>${(Number(pos.size) / 1e6).toFixed(1)} units</dd>
+        <dt>Entry</dt><dd>${pct(pos.entry / 1e6)}</dd>
+        <dt>${f.final ? 'Settles at' : 'Cash out now at'}</dt><dd>${pct(exitP)}</dd>
+        <dt>Profit or loss</dt><dd style="color:${pnl >= 0 ? 'var(--long)' : 'var(--short)'}">${pnl >= 0 ? '+' : '−'}${usd(Math.abs(pnl))}</dd>
+      </dl>
+      <button class="go" id="out" ${(f.reason > 0 && !f.final) || busy ? 'disabled' : ''}>${busy === 'out' ? 'Cashing out…' : f.final ? 'Claim' : 'Cash out'}</button>
+    </section>` : ''}
+    <section class="trade" aria-label="Your test dollars">
+      <dl style="margin:0"><dt>In your wallet</dt><dd>${acct ? $$(acct.wallet) : '…'}</dd><dt>In Live Line</dt><dd>${acct ? $$(acct.balance) : '…'}</dd></dl>
+      <button class="go" id="faucet" style="background:var(--panel);color:var(--ink);border:1px solid var(--line)" ${busy ? 'disabled' : ''}>${busy === 'faucet' ? 'Sending…' : 'Get 100 test dollars'}</button>
+      <p class="note">Devnet test money. Your key stays on this device.</p>
+    </section>`;
+  $('go').onclick = () => act('open', () => T.open({ fixtureId: f.fixtureId, outcome: ui.outcome, side: ui.side, leverage: ui.lev, stake: BigInt(Math.round(ui.stake * 1e6)),
+    size: BigInt(Math.floor(units * 1e6)), balance: acct?.balance ?? 0n, wallet: acct?.wallet ?? 0n }));
+  $('faucet').onclick = () => act('faucet', () => T.faucet());
+  if (pos) $('out').onclick = () => act('out', () => T.cashOut({ fixtureId: f.fixtureId, outcome: ui.outcome, settled: !!f.final }));
+  $('view').querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => { ui.outcome = +b.dataset.o; refresh(); }));
+  $('view').querySelectorAll('[data-s]').forEach((b) => (b.onclick = () => { ui.side = +b.dataset.s; render(); }));
+  $('view').querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => { ui.lev = +b.dataset.l; render(); }));
+  $('stake').onchange = (e) => { ui.stake = Math.max(1, Number(e.target.value) || 1); render(); };
+}
+
+async function poll() {
+  try {
+    data = await (await fetch(FEED, { cache: 'no-store' })).json();
+    const ids = data.map((f) => String(f.fixtureId));
+    if (pick.options.length !== ids.length) {
+      // live matches first, finished ones after
+      data.sort((a, b) => (a.final ? 1 : 0) - (b.final ? 1 : 0));
+      pick.innerHTML = data.map((f) => { const n = NAMES[f.fixtureId]; return `<option value="${f.fixtureId}">${n ? n.join(' v ') : f.fixtureId}</option>`; }).join('');
+    }
+    if (document.activeElement?.id !== 'stake') render();
+  } catch {}
+  setTimeout(poll, 3000);
+}
+poll();
+refresh();
+setInterval(refresh, 6000);
+</script>
+</body>
+</html>
