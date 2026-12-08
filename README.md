@@ -6,6 +6,12 @@ itself for goals and VAR, so nobody gets wiped out by a goal that doesn't stand.
 Built for the Solana Foundation Perps and Prediction Markets hackathon (1 to 8 December 2026). Try it at
 [app.ilowa.app/live](https://app.ilowa.app/live) (devnet, test dollars from the in-app faucet).
 
+<p>
+<img src="docs/screens/goalcheck.webp" width="250" alt="In play, Everton v Fulham: the live price for each outcome and the chart with the match moments">
+<img src="docs/screens/ticket.webp" width="250" alt="The trade ticket: long Tottenham at 2x, with the entry, units, payout and the most you can lose">
+<img src="docs/screens/ft-totars.webp" width="250" alt="Full time, Everton 2 Fulham 2: settled on Solana, with a replay and a story to share">
+</p>
+
 ## How it works
 
 Every match has three markets: home win, draw, away win. Each is priced at its live probability from
@@ -51,6 +57,19 @@ Every trade, from everyone, is read back from the program's own events into a pu
 why. Markets open by themselves for every covered match in the next ten days (`scripts/open-markets.mjs`), and the
 keeper finds them on chain, names them from TxLINE's fixture list and paces itself: every few seconds in play, every
 20 seconds while someone's watching, every 10 minutes otherwise.
+
+<table>
+<tr>
+<td><img src="docs/screens/pitch.webp" width="250" alt="The pitch with both starting elevens from TxLINE, and the momentum strip"><br><sub>Both elevens on the pitch, and momentum</sub></td>
+<td><img src="docs/screens/lineups.webp" width="250" alt="Before kickoff: the countdown and both team sheets"><br><sub>Before kickoff: countdown and team sheets</sub></td>
+<td><img src="docs/screens/fulltime.webp" width="250" alt="In play, Tottenham v Arsenal: the Elder posts a call you can follow with one tap"><br><sub>The Elder's call, one tap to follow</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screens/scores.webp" width="250" alt="In play: the live price for each outcome and who is on the ball"><br><sub>Live prices and who is on the ball</sub></td>
+<td><img src="docs/screens/matchlog.webp" width="250" alt="Leverage and the public match log, every trade read back from the program"><br><sub>Every trade, read back from the program</sub></td>
+<td><img src="docs/screens/momentum.webp" width="250" alt="Full time, Tottenham 1 Arsenal 1: settled on Solana, the Elder's call marked as missed"><br><sub>Full time: every call stays on the record</sub></td>
+</tr>
+</table>
 
 ## What's here
 
