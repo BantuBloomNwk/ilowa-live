@@ -150,12 +150,33 @@ export async function cashOut(fixtureId: number, outcome: number, settled: boole
   return send([ix(tradeKeys(k.publicKey, k.publicKey, fixtureId, outcome), data(settled ? 'claim' : 'close'))]);
 }
 
+// ---- proof on chain: every trade, price and settlement is a devnet transaction on the Live program
+export const LIVE_PROGRAM_ID = '3YApBY2HdUBvVXKe5BaQXLESo1WM4BWmJdmiQb1mS5YC';
+export const explorerTx = (sig: string) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
+export const explorerProgram = () => `https://explorer.solana.com/address/${LIVE_PROGRAM_ID}?cluster=devnet`;
+
 // ---- the keeper's live prices
 export type Band = { price: number; low: number; high: number };
 export type LiveMatch = {
   fixtureId: number; clock?: number; reason?: number; updated?: number;
   /** from TxLINE's fixture list, via the keeper */
   home?: string; away?: string; kickoff?: number; competition?: string;
+  /** each outcome's last price before kickoff: the closing line */
+  closing?: Record<string, number> | null;
+  /** the settlement transaction at full time */
+  settleSig?: string | null;
+  /** the Elder's call, read from Ilowa's Elder board before kickoff and frozen from five minutes out */
+  elder?: { outcome: number; probability: number; probs: Record<string, number>; at: number; source: string } | null;
+  /** the match's story from TxLINE's score events */
+  momentum?: { m: number; h: number; a: number }[]; phase?: { kind: string; side: 'home' | 'away'; at: number } | null;
+  timeline?: { minute: number; kind: string; side: 'home' | 'away' | null; at: number; player?: { name: string; number: string } }[];
+  /** the starters from TxLINE's line-up event: shirt number, name and position (G, D, M, F) */
+  /** counted by the keeper from TxLINE events: stats, play-by-play, period, added time, 'possible' alerts, conditions */
+  stats?: import('../../components/live/MatchPanels').MatchStats | null;
+  feed?: import('../../components/live/MatchPanels').FeedLine[];
+  match?: import('../../components/live/MatchPanels').MatchState;
+  lineups?: { home: { number: string; name: string; short: string; pos: string }[]; away: { number: string; name: string; short: string; pos: string }[] } | null;
+  score?: { home: number; away: number }; started?: boolean;
   prices?: Record<string, Band>; history: { t: number; clock: number; home: number; draw: number; away: number; reason: number }[];
   final?: { home: number; away: number }; result?: number;
 };
@@ -163,8 +184,16 @@ export async function liveMatches(): Promise<LiveMatch[]> {
   const r = await fetch(`${LIVE_API}/live.json`, { cache: 'no-store' } as RequestInit);
   if (!r.ok) throw new Error('Live prices are not reachable right now.');
   const list: LiveMatch[] = await r.json();
-  // matches still to play or in play first, by kickoff; finished ones after
-  return list.sort((a, b) => (a.final ? 1 : 0) - (b.final ? 1 : 0) || (a.kickoff ?? KICKOFF[a.fixtureId] ?? 0) - (b.kickoff ?? KICKOFF[b.fixtureId] ?? 0));
+  // in play first, then a match that has just finished, then the rest by kickoff
+  const rank = (m: LiveMatch) => (m.final ? 1 : m.started ? 0 : 2);
+  return list.sort((a, b) => rank(a) - rank(b) || (a.kickoff ?? KICKOFF[a.fixtureId] ?? 0) - (b.kickoff ?? KICKOFF[b.fixtureId] ?? 0));
+}
+
+/** Every finished match the keeper has kept, newest first. */
+export async function results(): Promise<LiveMatch[]> {
+  const r = await fetch(`${LIVE_API}/history.json`, { cache: 'no-store' } as RequestInit);
+  if (!r.ok) throw new Error('Results are not reachable right now.');
+  return r.json();
 }
 
 /** Team names for the fixtures the keeper is tracking. */
@@ -178,8 +207,10 @@ const KICKOFF: Record<number, number> = {
 export const PAUSE_REASON = ['', 'Goal being confirmed', 'Incident under review', 'VAR check', 'Event withdrawn'];
 
 // ---- the public match log: trades read back from the program's own events, and every pause
-export type LogEntry = { t: number; sig: string; kind: 'open' | 'close' | 'claim' | 'liquidated'; who: string; fixtureId: number; outcome: number; side: number; size: number; price: number };
-export type Stats = { traders: number; trades: number; volume: number; pauses: { t: number; fixtureId: number; reason: number; minute: number }[]; recent: LogEntry[] };
+export type LogEntry = { t: number; sig: string; kind: 'open' | 'close' | 'claim' | 'liquidated'; who: string; fixtureId: number; outcome: number; side: number; size: number; price: number; practice?: boolean };
+export type Stats = { traders: number; trades: number; volume: number; pauses: { t: number; fixtureId: number; reason: number; minute: number }[]; recent: LogEntry[];
+  /** per trader per match: average probability points better (+) or worse (-) than the kickoff line */
+  clv?: { fixtureId: number; who: string; trades: number; points: number }[] };
 export async function liveStats(): Promise<Stats | null> {
   try { const r = await fetch(`${LIVE_API}/stats.json`, { cache: 'no-store' } as RequestInit); return r.ok ? await r.json() : null; } catch { return null; }
 }

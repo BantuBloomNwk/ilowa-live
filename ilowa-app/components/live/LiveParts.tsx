@@ -194,20 +194,77 @@ const sg = StyleSheet.create({
 });
 
 /** A metallic surface in the region's colour: dark at the base, lit across the top edge. */
-export function Metal({ accent, selected, style, children }: { accent: string; selected?: boolean; style?: ViewStyle | ViewStyle[]; children: React.ReactNode }) {
+/** The region's colour, shared down the Live screen so every metal surface wears it. */
+export const AccentContext = React.createContext<string>(ILOWA_COLORS.gold);
+const mixHex = (c: string, to: number, a: number) => {
+  if (!c.startsWith('#') || c.length < 7) return c;
+  return '#' + [1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) + (to - parseInt(c.slice(i, i + 2), 16)) * a).toString(16).padStart(2, '0')).join('');
+};
+
+/** Premium metal in the region's colour: a brushed rim that catches the light, a fine brushed grain on a deep face,
+ *  a specular top edge and an engraved inner bevel. On the web, the light follows your finger or pointer across
+ *  the card and it tilts a touch toward you; it presses in when tapped. */
+export function Metal({ accent: given, selected, style, children, interactive = true }: { accent?: string; selected?: boolean; style?: ViewStyle | ViewStyle[]; children: React.ReactNode; interactive?: boolean }) {
+  const ctx = React.useContext(AccentContext);
+  const accent = given || ctx;
+  const [light, setLight] = useState<{ x: number; y: number } | null>(null);
+  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const [down, setDown] = useState(false);
+  const size = useRef({ w: 1, h: 1 });
+  const web = Platform.OS === 'web' && interactive;
+  const move = (e: any) => {
+    const ne = e.nativeEvent; const x = ne.offsetX ?? ne.locationX, y = ne.offsetY ?? ne.locationY;
+    if (x == null) return;
+    setLight({ x, y });
+    setTilt({ x: ((y / size.current.h) - 0.5) * -3, y: ((x / size.current.w) - 0.5) * 3 });
+  };
+  const flat = StyleSheet.flatten(style as any) || {};
+  const radius = (flat.borderRadius as number) ?? RAD.md;
+  const rim = selected
+    ? [mixHex(accent, 255, 0.65), accent, mixHex(accent, 0, 0.45), mixHex(accent, 255, 0.4)]
+    : [mixHex(accent, 255, 0.35) + 'AA', accent + '55', 'rgba(255,255,255,0.06)', mixHex(accent, 255, 0.2) + '66'];
+  const pointer: any = web ? {
+    onPointerMove: move, onPointerLeave: () => { setLight(null); setTilt({ x: 0, y: 0 }); setDown(false); },
+    onPointerDown: () => setDown(true), onPointerUp: () => setDown(false),
+  } : {};
   return (
-    <View style={[{ borderRadius: RAD.md, overflow: 'hidden', borderWidth: 1, borderColor: selected ? accent + 'AA' : 'rgba(255,255,255,0.09)' }, style as any]}>
-      <LinearGradient colors={[accent + (selected ? '40' : '1C'), 'rgba(22,18,38,0.94)', 'rgba(9,7,18,0.97)']} locations={[0, 0.5, 1]} style={StyleSheet.absoluteFill} />
-      <LinearGradient colors={['rgba(255,255,255,0.16)', 'rgba(255,255,255,0)']} locations={[0, 0.4]} style={[StyleSheet.absoluteFill, { height: 18 }]} />
-      {children}
+    <View {...pointer} onLayout={(e) => { size.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height }; }}
+      style={[{ borderRadius: radius, padding: 1.5, ...(Platform.OS === 'web' ? { transition: 'transform 180ms cubic-bezier(0.23,1,0.32,1)', boxShadow: `0 10px 30px rgba(0,0,0,0.45), 0 0 0 0.5px rgba(0,0,0,0.6)${selected ? `, 0 0 22px ${accent}33` : ''}` } as any : {}) },
+        web && { transform: [{ perspective: 900 }, { rotateX: `${tilt.x}deg` }, { rotateY: `${tilt.y}deg` }, { scale: down ? 0.985 : 1 }] } as any,
+        { margin: flat.margin, marginTop: flat.marginTop, marginBottom: flat.marginBottom, flex: flat.flex, width: flat.width, alignSelf: flat.alignSelf } as any]}>
+      {/* the brushed rim */}
+      <LinearGradient colors={rim as any} locations={[0, 0.35, 0.7, 1]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[StyleSheet.absoluteFill, { borderRadius: radius }]} />
+      <View style={[style as any, { margin: 0, marginTop: 0, marginBottom: 0, flex: undefined, width: undefined, alignSelf: undefined, borderRadius: radius - 1.5, overflow: 'hidden', borderWidth: 0 }]}>
+        {/* the face: the region's colour deep in the metal */}
+        <LinearGradient colors={[mixHex(accent, 0, 0.55) + (selected ? 'F2' : 'E6'), 'rgba(20,16,34,0.97)', 'rgba(8,6,16,0.99)']} locations={[0, 0.55, 1]} start={{ x: 0.1, y: 0 }} end={{ x: 0.9, y: 1 }} style={StyleSheet.absoluteFill} />
+        {/* brushed grain (web: a fine repeating line) */}
+        {Platform.OS === 'web' && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundImage: 'repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0px, rgba(255,255,255,0.018) 1px, transparent 1px, transparent 3px)', opacity: 0.9 } as any]} />}
+        {/* specular top edge and the engraved inner bevel */}
+        <LinearGradient colors={['rgba(255,255,255,0.2)', 'rgba(255,255,255,0)']} locations={[0, 1]} style={[StyleSheet.absoluteFill, { height: 22 }]} pointerEvents="none" />
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius - 1.5, borderWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)', borderLeftColor: 'rgba(255,255,255,0.05)', borderRightColor: 'rgba(0,0,0,0.35)', borderBottomColor: 'rgba(0,0,0,0.5)' }]} />
+        {/* the light that follows you */}
+        {web && light && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundImage: `radial-gradient(260px circle at ${light.x}px ${light.y}px, ${mixHex(accent, 255, 0.5)}33, transparent 60%)` } as any]} />}
+        {children}
+      </View>
     </View>
   );
 }
 
 type Point = { t: number; clock: number; v: number; paused: boolean };
+/** The marks the chart draws at the minute they happened. */
+export const MARK: Record<string, { glyph: string; word: string; bg: string; fg: string }> = {
+  goal: { glyph: '●', word: 'Goal', bg: '#F1EEF7', fg: '#0E0B1A' },
+  yellow_card: { glyph: '', word: 'Yellow card', bg: '#F5C518', fg: '#0E0B1A' },
+  red_card: { glyph: '', word: 'Red card', bg: '#E5484D', fg: '#F1EEF7' },
+  var: { glyph: 'V', word: 'VAR check', bg: '#7C5CFF', fg: '#F1EEF7' },
+  corner: { glyph: '⚑', word: 'Corner', bg: 'rgba(241,238,247,0.18)', fg: '#F1EEF7' },
+};
+
+export type ChartMark = { minute: number; kind: string; label: string };
+
 
 /** The probability over the match. Drag along it to read any minute; pauses are shaded. */
-export function ScrubChart({ points, accent, height = 156, frozen, reduced, entry }: { points: Point[]; accent: string; height?: number; frozen?: boolean; reduced?: boolean; entry?: { price: number; long: boolean } | null }) {
+export function ScrubChart({ points, accent, height = 156, frozen, reduced, entry, marks = [] }: { points: Point[]; accent: string; height?: number; frozen?: boolean; reduced?: boolean; entry?: { price: number; long: boolean } | null; marks?: ChartMark[] }) {
   const [w, setW] = useState(0);
   const [at, setAt] = useState<number | null>(null);
   const ring = useRef(new Animated.Value(0)).current;
@@ -236,6 +293,13 @@ export function ScrubChart({ points, accent, height = 156, frozen, reduced, entr
   const bands: { a: number; b: number }[] = [];
   points.forEach((p, i) => { if (p.paused) { const last = bands[bands.length - 1]; if (last && last.b === i - 1) last.b = i; else bands.push({ a: i, b: i }); } });
   const sel = at != null ? points[Math.max(0, Math.min(n - 1, at))] : null;
+  // each match moment sits over the first price taken at or after its minute
+  const placed = marks.filter((m) => MARK[m.kind]).map((m) => {
+    const i = points.findIndex((p) => p.clock >= m.minute * 60 && p.clock > 0);
+    return i < 0 ? null : { ...m, i };
+  }).filter(Boolean) as (ChartMark & { i: number })[];
+  const selMinute = sel && sel.clock > 0 ? Math.floor(sel.clock / 60) : null;
+  const atSel = selMinute == null ? [] : placed.filter((m) => Math.abs(m.minute - selMinute) <= 1);
   const lx = x(n - 1), ly = y(points[n - 1].v);
   return (
     <View style={{ height, marginTop: SP[3] }} onLayout={(e) => setW(e.nativeEvent.layout.width)} {...pan.panHandlers}>
@@ -266,16 +330,28 @@ export function ScrubChart({ points, accent, height = 156, frozen, reduced, entr
           <Text style={[cs.entryText, { color: entry.long ? UP : DOWN }]}>YOUR {entry.long ? 'LONG' : 'SHORT'}  {(entry.price * 100).toFixed(1)}%</Text>
         </View>
       )}
+      {w > 0 && placed.map((m, k) => {
+        const g = MARK[m.kind];
+        return (
+          <View key={`${m.kind}${m.minute}${k}`} pointerEvents="none" style={[cs.mark, { left: x(m.i) - 8, backgroundColor: g.bg }, (m.kind === 'yellow_card' || m.kind === 'red_card') && cs.card]}>
+            {!!g.glyph && <Text style={[cs.markText, { color: g.fg }]}>{g.glyph}</Text>}
+          </View>
+        );
+      })}
       {sel && (
         <View pointerEvents="none" style={[cs.tip, { left: Math.max(0, Math.min(w - 112, x(at!) - 56)) }]}>
           <Text style={cs.tipBig}>{(sel.v * 100).toFixed(1)}%</Text>
           <Text style={cs.tipSmall}>{sel.clock > 0 ? `${Math.floor(sel.clock / 60)}'` : 'before kickoff'}{sel.paused ? '  ·  paused' : ''}</Text>
+          {atSel.map((m, k) => <Text key={k} style={[cs.tipSmall, { color: INK, fontWeight: '700' }]}>{m.label}</Text>)}
         </View>
       )}
     </View>
   );
 }
 const cs = StyleSheet.create({
+  mark: { position: 'absolute', top: 2, width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#0E0B1A' },
+  card: { width: 11, height: 15, borderRadius: 2, marginLeft: 2 },
+  markText: { fontSize: 9, fontWeight: '900', lineHeight: 11 },
   tip: { position: 'absolute', top: 0, width: 112, paddingVertical: 6, borderRadius: RAD.sm, backgroundColor: 'rgba(14,11,26,0.94)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', alignItems: 'center' },
   tipBig: { fontFamily: 'Sora', fontWeight: '700', fontSize: 15, color: INK, fontVariant: ['tabular-nums'] },
   tipSmall: { ...TYPE.caption, color: MUTED },
@@ -426,6 +502,42 @@ export function ElderWatching({ name, region, line, avatar, accent }: { name: st
         <Text style={{ ...TYPE.bodySm, color: 'rgba(241,238,247,0.8)', fontStyle: 'italic' }} numberOfLines={2}>{line}</Text>
       </View>
     </View>
+  );
+}
+
+/** The Elder's call on this match: their side and number from before kickoff, how it stands now, and Follow. */
+export function ElderCall({ name, region, line, avatar, accent, pick, probability, now, settled, right, closing, onFollow, following }: {
+  name: string; region: string; line: string; avatar: any; accent: string; pick: string; probability: number; now?: number | null;
+  settled: boolean; right?: boolean; closing?: number | null; onFollow: () => void; following: boolean;
+}) {
+  const src = typeof avatar === 'string' ? { uri: avatar } : avatar;
+  const move = now != null ? (now - probability) * 100 : null;
+  const clv = closing != null ? (closing - probability) * 100 : null;
+  return (
+    <Metal accent={accent} style={{ marginTop: SP[3], padding: SP[4] } as any}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: SP[3] }}>
+        <View style={{ width: 40, height: 40, borderRadius: 20, overflow: 'hidden', borderWidth: 1.5, borderColor: accent + 'AA', backgroundColor: 'rgba(255,255,255,0.06)' }}>
+          {src ? <Image source={src} style={{ width: 40, height: 40 }} /> : null}
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={{ ...TYPE.caption, color: accent, fontWeight: '700', letterSpacing: 0.6 }}>{name.toUpperCase()}'S CALL  ·  {region}</Text>
+          <Text style={{ ...TYPE.h3, color: INK }}>{pick} <Text style={{ color: accent, fontVariant: ['tabular-nums'] }}>{(probability * 100).toFixed(0)}%</Text></Text>
+        </View>
+        {!settled && (
+          <Press onPress={onFollow} label={`Follow ${name}: long ${pick}`}>
+            <View style={{ paddingHorizontal: SP[4], paddingVertical: SP[2], borderRadius: 999, backgroundColor: following ? 'transparent' : accent, borderWidth: 1.5, borderColor: accent }}>
+              <Text style={{ ...TYPE.bodySm, fontWeight: '800', color: following ? accent : inkOn(accent) }}>{following ? 'Following' : 'Follow'}</Text>
+            </View>
+          </Press>
+        )}
+      </View>
+      <Text style={{ ...TYPE.bodySm, color: 'rgba(241,238,247,0.8)', fontStyle: 'italic', marginTop: SP[2] }} numberOfLines={2}>{line}</Text>
+      <Text style={{ ...TYPE.caption, color: MUTED, marginTop: SP[2] }}>
+        {settled ? (right ? 'Called it. ' : 'Missed this one; it stays on the record. ') : ''}
+        {clv != null ? `Called at ${(probability * 100).toFixed(1)}%, closed at ${(closing! * 100).toFixed(1)}% (${clv >= 0 ? '+' : ''}${clv.toFixed(1)} vs the line). ` : 'Read from TxLINE prices before kickoff, frozen five minutes out. '}
+        {!settled && move != null && Math.abs(move) >= 0.5 ? `Now ${(now! * 100).toFixed(1)}%.` : ''}
+      </Text>
+    </Metal>
   );
 }
 

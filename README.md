@@ -40,6 +40,13 @@ score, a chart you can drag to read any minute, and the match's moments drawn ov
 referee's screen and freezes the price, the decision lands as a stamp, and a goal sweeps in from the scorer's side in
 their colours. Your entry is drawn on the chart, and every position shows its live profit or loss.
 
+Around that: a pitch with both real starting elevens from TxLINE's lineups, a stats panel the keeper counts as
+the match goes, play by play, and a pre-match view with the countdown and team sheets. Each position shows its
+closing line value, how your entry compares with the price at kickoff, so you can tell a good read from a lucky one.
+The Elder, Ilowa's analyst, posts a call before kickoff that you can follow with one tap. Finished matches stay in a
+Results tab, and every match can be turned into a short vertical video of its goals and how the line moved, to
+replay or share.
+
 Every trade, from everyone, is read back from the program's own events into a public match log, with every pause and
 why. Markets open by themselves for every covered match in the next ten days (`scripts/open-markets.mjs`), and the
 keeper finds them on chain, names them from TxLINE's fixture list and paces itself: every few seconds in play, every
@@ -54,7 +61,7 @@ keeper finds them on chain, names them from TxLINE's fixture list and paces itse
 | `client/live.mjs` | Instruction builders and account readers (@solana/kit), browser-safe |
 | `keeper/keeper.mjs` | Finds open markets on chain, reads TxLINE (prices, score, goals and VAR), posts prices, pauses, settles, and serves the app's prices, faucet, RPC door and match log |
 | `app/` | A standalone match page used during development |
-| `ilowa-app/` | The Live screen, its moving parts (scoreboard, chart, VAR and goal moments), the Markets entry card and its client, as they sit inside the Ilowa app. They import Ilowa's theme and components, so they don't build on their own. Club crests are the clubs' trademarks and aren't included; without them the badges fall back to each club's colours and code |
+| `ilowa-app/` | The Live screen (`app/live.tsx`), its parts in `components/live/` (scoreboard, chart, pitch, stats, VAR and goal moments, results, the goal story video) and the client and club colours in `lib/liveline/`, as they sit inside the Ilowa app. They import Ilowa's theme and components, so they don't build on their own. Club crests are the clubs' trademarks and aren't included; without them the badges fall back to each club's colours and code |
 | `scripts/` | Devnet deploy and setup, opening markets for upcoming matches, and a check that the browser client builds byte-identical instructions |
 | `SPEC.md` | The design |
 
@@ -83,6 +90,10 @@ RPC_URL=<devnet rpc> KEEPER_KEYPAIR=<path> TXLINE_TOKEN_FILE=<path> FIXTURES=<Tx
 It runs on devnet with test dollars. Leveraged trading on sports is regulated almost everywhere, so a real-money
 launch needs licensing or a sweepstakes structure first, and the Ilowa app blocks Live wherever its prediction
 markets are blocked. The pool is one liquidity vault for now.
+
+So the markets aren't empty for judges, the keeper runs a few practice traders with its own wallets. Every one of
+their trades is marked `practice: true` in `/stats.json` and tagged in the match log, so they're never counted as
+real users.
 
 ## What existed before the hackathon
 
